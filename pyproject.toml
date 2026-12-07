@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "eval-gate"
-version = "0.1.0"
-description = "Zero-SaaS CI/CD agent trace regression gateway detecting PII leaks, tool loops, schema drift, citation errors, and latency/cost regressions."
+version = "0.2.0"
+description = "Zero-SaaS CI/CD agent trace regression gateway detecting secret/PII leaks, tool loops, schema drift, citation errors, and latency/cost regressions."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -16,7 +16,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+  "mypy>=1.14.0",
   "pytest>=8.3.0",
+  "pytest-cov>=6.0.0",
   "ruff>=0.11.0",
 ]
 
@@ -37,3 +39,10 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+mypy_path = "src"
+packages = ["eval_gate"]

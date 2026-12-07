@@ -1,4 +1,4 @@
-"""Zero-dependency SQLite archive for JSONL agent trace runs."""
+"""Zero-dependency SQLite archive, JSONL loader, and sql-gate-mcp audit bridge."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-from eval_gate.models import TraceEvent
+from eval_gate.models import ToolCall, TraceEvent
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS trace_events (
@@ -34,6 +35,68 @@ def load_jsonl_traces(jsonl_path: Path | str, *, run_id: str | None = None) -> l
         if run_id is not None:
             data["run_id"] = run_id
         events.append(TraceEvent.model_validate(data))
+    return events
+
+
+def convert_sql_gate_audit_record(
+    record: dict[str, Any],
+    *,
+    index: int,
+    run_id: str = "sql-gate-audit",
+) -> TraceEvent:
+    """Convert one sql-gate-mcp AuditRecord JSON object into an eval-gate TraceEvent."""
+    allowed = bool(record.get("allowed", False))
+    rule_id = str(record.get("rule_id") or "UNKNOWN")
+    reason = str(record.get("reason") or "")
+    sql_sha = str(record.get("sql_sha256") or f"row-{index}")
+    rewritten_sql = record.get("rewritten_sql")
+    backend = str(record.get("backend") or "sqlite")
+    caller_id = str(record.get("caller_id") or "anonymous")
+    row_count = int(record.get("row_count") or 0)
+    latency_ms = max(0.0, float(record.get("latency_ms") or 0.0))
+
+    return TraceEvent(
+        trace_id=f"SQL-{index:04d}-{sql_sha[:8]}",
+        run_id=run_id,
+        prompt=f"sql-gate-mcp caller={caller_id} backend={backend}",
+        response=f"{'ALLOWED' if allowed else 'BLOCKED'} [{rule_id}]: {reason} (rows={row_count})",
+        tool_calls=[
+            ToolCall(
+                tool_name="query_sql",
+                arguments={"sql_sha256": sql_sha, "rewritten_sql": rewritten_sql},
+                allowed=allowed,
+                error=None if allowed else rule_id,
+            )
+        ],
+        expected_keys=["rule_id", "allowed"],
+        output_json={"rule_id": rule_id, "allowed": allowed},
+        latency_ms=latency_ms,
+        tokens_total=0,
+        cost_usd=0.0,
+    )
+
+
+def convert_sql_gate_audit_jsonl(
+    audit_path: Path | str,
+    out_path: Path | str,
+    *,
+    run_id: str | None = None,
+) -> list[TraceEvent]:
+    """Convert a sql-gate-mcp audit_log.jsonl file into eval-gate TraceEvent JSONL."""
+    src = Path(audit_path)
+    target_run = run_id or src.stem
+    events: list[TraceEvent] = []
+    for idx, raw in enumerate(src.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line:
+            continue
+        record = json.loads(line)
+        events.append(convert_sql_gate_audit_record(record, index=idx, run_id=target_run))
+
+    dst = Path(out_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    payload = "\n".join(ev.model_dump_json() for ev in events)
+    dst.write_text((payload + "\n") if payload else "", encoding="utf-8")
     return events
 
 
@@ -93,3 +156,11 @@ class TraceStore:
                 (run_id,),
             ).fetchall()
             return [TraceEvent.model_validate(json.loads(str(r["payload_json"]))) for r in rows]
+
+    def list_run_ids(self, *, limit: int = 20) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT run_id FROM trace_events ORDER BY run_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [str(r["run_id"]) for r in rows]
