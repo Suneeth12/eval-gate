@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync
+      - name: Lint with ruff
+        run: uv run ruff check src tests
+      - name: Run unit and CLI tests
+        run: uv run pytest -v
+      - name: Run self-gate on golden traces
+        run: uv run eval-gate check fixtures/candidate_pass.jsonl --baseline fixtures/baseline.jsonl
